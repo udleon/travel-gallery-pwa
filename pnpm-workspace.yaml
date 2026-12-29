@@ -1,0 +1,12 @@
+allowBuilds:
+  # tsx and drizzle-kit bundle esbuild, but its platform binary arrives via
+  # optionalDependencies, so the postinstall is not needed. Verified: tsx runs
+  # and `drizzle-kit generate` completes with this denied.
+  esbuild: false
+  # ExifReader's postinstall runs its custom-bundle webpack build, but only when
+  # the dependent project declares an `exifreader` config in package.json
+  # (`bin/build.js --only-with-config` → `hasDependentConfig()`). This project
+  # uses the stock bundle, so the script is a no-op and is denied.
+  exifreader: false
+  sharp: false
+  unrs-resolver: false

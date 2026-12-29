@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "migrations": [
+    {
+      "name": "20261001133236_luxuriant_shadow_king",
+      "sha256": "4963597831f6eb8f8903b481a3de2ac1f600f0dc6438d5842966750429a75acd",
+      "statements": 13
+    },
+    {
+      "name": "20261003012207_sharp_thaddeus_ross",
+      "sha256": "507ce1c1b811088b2ed98d82481432ffc522bb641e0a942075ed80f65f4d6613",
+      "statements": 4
+    },
+    {
+      "name": "20261024082150_unknown_stephen_strange",
+      "sha256": "779b3f7e8282ffcbf0035c127ff2d244352f63ce69435450ffb126ecb9656942",
+      "statements": 17
+    },
+    {
+      "name": "20261112031509_aromatic_old_lace",
+      "sha256": "b29c8530b0c859f3c904d52e30e9608bad2b052b867d7f83b1a8c3aa9c75ac6e",
+      "statements": 3
+    }
+  ]
+}

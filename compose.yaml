@@ -1,0 +1,12 @@
+# Local sample only. No host directories, private identities or external listeners.
+services:
+  demo:
+    build: .
+    ports:
+      - "127.0.0.1:${GALLERY_PORT:-3400}:3000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777
+      - /app/.next/cache:rw,nosuid,nodev,noexec,size=32m,mode=1777

@@ -1,0 +1,462 @@
+@import "tailwindcss";
+
+/* ---------------------------------------------------------------------------
+   Design tokens
+
+   A private archive, not a dashboard: near-black canvas, bone-coloured ink,
+   one brass accent. Deliberately no second accent colour, no gradients-as-
+   decoration, no shadows beyond what the map markers need.
+   --------------------------------------------------------------------------- */
+:root {
+  --canvas: #0a0a0b;
+  --canvas-deep: #060607;
+  --ink: #ece9e3;
+  --ink-muted: #9b978f;
+  --ink-faint: #6a675f;
+  --line: rgb(236 233 227 / 0.12);
+  --line-strong: rgb(236 233 227 / 0.24);
+  --surface: rgb(12 12 14 / 0.66);
+  --accent: #c3a67c;
+
+  /* System stacks: no build-time font fetch, so the build stays hermetic and
+     works on a NAS with no outbound internet. Renders as SF Pro / New York on
+     the Apple devices this archive is actually read on. */
+  --font-display-stack: ui-serif, "Iowan Old Style", "Palatino Linotype",
+    Palatino, "Hoefler Text", Georgia, "Times New Roman", serif;
+  --font-sans-stack: ui-sans-serif, -apple-system, BlinkMacSystemFont,
+    "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --font-mono-stack: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas,
+    monospace;
+}
+
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-canvas-deep: var(--canvas-deep);
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--ink-muted);
+  --color-ink-faint: var(--ink-faint);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-surface: var(--surface);
+  --color-accent: var(--accent);
+
+  --font-sans: var(--font-sans-stack);
+  --font-mono: var(--font-mono-stack);
+  --font-display: var(--font-display-stack);
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    background-color: var(--canvas);
+  }
+
+  body {
+    background-color: var(--canvas);
+    color: var(--ink);
+    font-family: var(--font-sans-stack);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  ::selection {
+    background: var(--accent);
+    color: var(--canvas);
+  }
+
+  :focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: 3px;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Editorial primitives
+   --------------------------------------------------------------------------- */
+
+/* Small-caps catalogue label. Used for every piece of metadata in the UI. */
+.label {
+  font-family: var(--font-mono-stack);
+  font-size: 0.625rem;
+  line-height: 1.4;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.label-ink {
+  color: var(--ink-muted);
+}
+
+.rule {
+  border-color: var(--line);
+}
+
+/*
+ * Darkens the edges of the map so the centre reads as the stage. Kept gentle:
+ * it sits over the city map too, where anything stronger swallows the street
+ * grid long before it reaches the corners.
+ */
+.vignette {
+  background: radial-gradient(
+    125% 95% at 50% 45%,
+    transparent 46%,
+    rgb(6 6 7 / 0.42) 100%
+  );
+}
+
+/*
+ * The trip gallery is a column over the map rather than a second panel, so the
+ * map stays present while you look at photographs. On wide screens the column
+ * dissolves into the map at its right edge.
+ */
+.trip-veil {
+  background: var(--canvas);
+}
+
+@media (min-width: 768px) {
+  .trip-veil {
+    background: linear-gradient(
+      90deg,
+      var(--canvas) 0%,
+      var(--canvas) 58%,
+      rgb(10 10 11 / 0.88) 78%,
+      rgb(10 10 11 / 0) 100%
+    );
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Motion — slow, restrained, no overshoot
+   --------------------------------------------------------------------------- */
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes drill-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes pulse-ring {
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  70% {
+    transform: scale(2.8);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.8);
+    opacity: 0;
+  }
+}
+
+.anim-fade {
+  animation: fade-in 900ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 800ms here meant the last gallery frames were still arriving at 1.5s. */
+.anim-rise {
+  animation: rise 450ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-drill {
+  animation: drill-in 450ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Map markers
+
+   Plain CSS rather than utility classes: these elements are created
+   imperatively by MapLibre, so they must not depend on class scanning.
+   --------------------------------------------------------------------------- */
+
+/*
+ * MapLibre owns this element's position: it adds `.maplibregl-marker` and
+ * places it with `position: absolute; top: 0; left: 0` plus a transform.
+ * Those three properties are therefore repeated here rather than left to
+ * MapLibre's stylesheet, because a plain `position: relative` in this file
+ * would win on source order and drop every marker into normal flow — which
+ * puts the dots in the wrong place instead of failing loudly.
+ */
+.mk {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  animation: fade-in 1200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Invisible hit area, so the dot itself can stay exactly on its coordinate. */
+.mk::before {
+  content: "";
+  position: absolute;
+  inset: -12px;
+}
+
+.mk__dot {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow:
+    0 0 0 1.5px rgb(10 10 11 / 0.85),
+    0 0 14px rgb(236 233 227 / 0.4);
+  transition:
+    transform 600ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 600ms ease,
+    box-shadow 600ms ease;
+}
+
+.mk__dot::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1px solid var(--ink);
+  opacity: 0;
+}
+
+.mk:hover .mk__dot,
+.mk:focus-visible .mk__dot {
+  transform: scale(1.7);
+}
+
+.mk[data-active="true"] .mk__dot {
+  transform: scale(2.1);
+  background: var(--accent);
+  box-shadow:
+    0 0 0 1.5px rgb(10 10 11 / 0.85),
+    0 0 22px rgb(195 166 124 / 0.55);
+}
+
+.mk[data-active="true"] .mk__dot::after {
+  border-color: var(--accent);
+  animation: pulse-ring 3.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.mk__label {
+  position: absolute;
+  left: calc(100% + 13px);
+  top: 50%;
+  font-family: var(--font-mono-stack);
+  font-size: 0.625rem;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--ink-muted);
+  opacity: 0;
+  transform: translateY(-50%) translateX(-4px);
+  text-shadow: 0 1px 10px rgb(0 0 0 / 0.95);
+  transition:
+    opacity 500ms ease,
+    transform 500ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Flipped by the collision pass when the label would run off the right edge. */
+.mk[data-label-side="left"] .mk__label {
+  right: calc(100% + 13px);
+  left: auto;
+  transform: translateY(-50%) translateX(4px);
+}
+
+.mk:hover .mk__label,
+.mk:focus-visible .mk__label,
+.mk[data-active="true"] .mk__label,
+.mk[data-show-label="true"] .mk__label {
+  opacity: 1;
+  transform: translateY(-50%);
+}
+
+.mk[data-active="true"] .mk__label {
+  color: var(--ink);
+}
+
+/* Set by the collision pass when this label would overlap one already placed. */
+.mk[data-label-hidden="true"]:not(:hover):not(:focus-visible):not([data-active="true"]) .mk__label {
+  opacity: 0;
+}
+
+.poi-preview.maplibregl-popup {
+  position: absolute;
+  inset: 0 auto auto 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+}
+
+.poi-preview .maplibregl-popup-content {
+  pointer-events: auto;
+}
+
+.poi-preview .maplibregl-popup-tip {
+  width: 0;
+  height: 0;
+  border: 6px solid transparent;
+}
+
+.poi-preview:is(.maplibregl-popup-anchor-top, .maplibregl-popup-anchor-top-left, .maplibregl-popup-anchor-top-right) {
+  flex-direction: column;
+}
+
+.poi-preview:is(.maplibregl-popup-anchor-top, .maplibregl-popup-anchor-top-left, .maplibregl-popup-anchor-top-right) .maplibregl-popup-tip {
+  border-top: 0;
+  border-bottom-color: var(--canvas);
+}
+
+.poi-preview:is(.maplibregl-popup-anchor-bottom, .maplibregl-popup-anchor-bottom-left, .maplibregl-popup-anchor-bottom-right) {
+  flex-direction: column-reverse;
+}
+
+.poi-preview:is(.maplibregl-popup-anchor-bottom, .maplibregl-popup-anchor-bottom-left, .maplibregl-popup-anchor-bottom-right) .maplibregl-popup-tip {
+  border-bottom: 0;
+  border-top-color: var(--canvas);
+}
+
+.poi-preview:is(.maplibregl-popup-anchor-top-left, .maplibregl-popup-anchor-bottom-left) {
+  align-items: flex-start;
+}
+
+.poi-preview:is(.maplibregl-popup-anchor-top-right, .maplibregl-popup-anchor-bottom-right) {
+  align-items: flex-end;
+}
+
+.poi-preview.maplibregl-popup-anchor-left .maplibregl-popup-tip {
+  border-left: 0;
+  border-right-color: var(--canvas);
+}
+
+.poi-preview.maplibregl-popup-anchor-right {
+  flex-direction: row-reverse;
+}
+
+.poi-preview.maplibregl-popup-anchor-right .maplibregl-popup-tip {
+  border-right: 0;
+  border-left-color: var(--canvas);
+}
+
+/* Set when the marker is on the far side of the globe. */
+.mk[data-offscreen="true"] {
+  display: none;
+}
+
+/*
+ * Layer hierarchy on a city map, strongest to quietest:
+ *   places you have been  →  a ring, the only accent colour on the map
+ *   countries and cities  →  a plain dot
+ *   landmarks             →  a speck, annotation rather than a destination
+ *
+ * These come after the rules above so that a ringed marker keeps its ring even
+ * when it is the selected one.
+ */
+
+.mk[data-kind="location"] .mk__dot {
+  inset: -2px;
+  background: transparent;
+  border: 1.5px solid var(--accent);
+  box-shadow:
+    0 0 0 1.5px rgb(10 10 11 / 0.7),
+    0 0 18px rgb(195 166 124 / 0.4);
+}
+
+.mk[data-kind="location"] .mk__label {
+  color: var(--ink);
+}
+
+.mk[data-kind="landmark"] .mk__dot {
+  inset: 1.5px;
+  background: var(--ink-faint);
+  box-shadow: 0 0 0 1.5px rgb(10 10 11 / 0.7);
+}
+
+.mk[data-kind="landmark"] .mk__label {
+  font-size: 0.5625rem;
+  letter-spacing: 0.18em;
+  color: var(--ink-faint);
+}
+
+/*
+ * Paint order, independent of the order the scene lists markers in (which
+ * decides who wins a label collision). Markers are siblings in the map's canvas
+ * container, so z-index is all this takes.
+ */
+.mk[data-kind="landmark"] {
+  z-index: 1;
+}
+.mk[data-kind="country"],
+.mk[data-kind="city"] {
+  z-index: 2;
+}
+.mk[data-kind="location"] {
+  z-index: 3;
+}
+
+/* MapLibre chrome, quietened down to match the archive. */
+.maplibregl-canvas:focus {
+  outline: none;
+}
+
+.maplibregl-ctrl-attrib {
+  background: transparent !important;
+  font-family: var(--font-mono-stack);
+  font-size: 9px;
+}
+
+.maplibregl-ctrl-attrib a {
+  color: var(--ink-faint) !important;
+}
+
+.maplibregl-ctrl-attrib-button {
+  display: none;
+}
+
+.maplibregl-ctrl-bottom-right {
+  opacity: 0.5;
+  transition: opacity 500ms ease;
+}
+
+.maplibregl-ctrl-bottom-right:hover {
+  opacity: 1;
+}
