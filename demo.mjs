@@ -4,7 +4,7 @@ import { resolve, sep } from 'node:path'
 import { landscape } from './landscape.mjs'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync, backup } from 'node:sqlite'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
@@ -44,20 +44,29 @@ if(local){
     if(!label(name)||!label(title)||!/^\d{4}-\d\d-\d\d$/.test(date)||new Date(date+'T00:00:00Z').toISOString().slice(0,10)!==date||
        !Number.isFinite(lat)||Math.abs(lat)>85||!Number.isFinite(lng)||Math.abs(lng)>180||
        /[\\/:]/.test(name)||name.startsWith('.')||name.startsWith('@'))throw Error('Invalid place, date or coordinates')
-    const dir=checked(root+'Original/'+name,true)
-    place.files=readdirSync(dir,{withFileTypes:true}).filter(e=>e.isFile()&&!e.name.startsWith('.')&&/\.jpe?g$/i.test(e.name)).map(e=>e.name).sort()
+    try{
+      const dir=checked(root+'Original/'+name,true)
+      place.files=readdirSync(dir,{withFileTypes:true}).filter(e=>e.isFile()&&!e.name.startsWith('.')&&/\.jpe?g$/i.test(e.name)).map(e=>e.name).sort()
+    }catch{
+      place.files=[]
+      console.warn('Skipped unavailable folder',album.places.indexOf(place)+1)
+    }
   }
   if(new Set(album.places.map(p=>p.name)).size!==album.places.length)throw Error('Repeated folder')
   for(const d of ['Web','Database','Import'])if(existsSync(root+d))throw Error('Use a fresh library. Existing files are never replaced.')
-  for(const d of ['Web','Database','Import'])mkdirSync(root+d,{mode:0o700})
 }else{
   if(existsSync(root))throw Error('Demo already exists. Run pnpm build and pnpm start, or use a fresh checkout.')
   mkdirSync(root,{mode:0o700})
 }
-for (const folder of [...(local?[]:['Database','Original','Import']),'Web/thumbnails','Web/large','Web/uhd']) {
-  mkdirSync(root + folder, {recursive: true})
+// Defer all persistent output until the first image and its previews decode.
+function createOutput(){
+  for(const d of ['Web','Database','Import','Web/thumbnails','Web/large','Web/uhd']){
+    mkdirSync(root+d,{mode:0o700})
+  }
+  if(!local)mkdirSync(root+'Original',{mode:0o700})
 }
-const db = new DatabaseSync(root + 'Database/travel.db')
+if(!local)createOutput()
+const db = new DatabaseSync(local?':memory:':root+'Database/travel.db')
 try {
   db.exec('PRAGMA foreign_keys=ON; BEGIN')
   const read = name => readFileSync(new URL('./drizzle/' + name, import.meta.url))
@@ -80,6 +89,7 @@ try {
       const k=4*i+j, name=local?filename:'print-'+(k+1)+'.jpg'
       const path='Original/'+(local?zh+'/':'')+name
       let data,hash,id,w,h
+      const previews=[]
       try{
         const dims=[1,4].includes(k)?[2800,4200]:[4200,2800]
         data=local ? readFileSync(checked(root+path)) : await sharp(landscape(k,...dims)).jpeg({quality:94}).toBuffer()
@@ -89,15 +99,20 @@ try {
         if(info.format!=='jpeg')throw Error('Expected JPEG')
         const rotated=info.orientation>=5 && info.orientation<=8
         w=rotated?info.height:info.width; h=rotated?info.width:info.height
-        if(!local)writeFileSync(root+path,data,{flag:'wx'})
         for (const [folder,size] of [['thumbnails',960],['large',2560],['uhd',3840]]){
           const buf=await sharp(data).rotate().resize({width:size,height:size,fit:'inside',withoutEnlargement:true}).jpeg({quality:90}).toBuffer()
-          writeFileSync(root+'Web/'+folder+'/'+id+'.jpg',buf,{flag:'wx'})
+          previews.push([root+'Web/'+folder+'/'+id+'.jpg',buf])
         }
       }catch(err){
         if(!local||err.code==='ENOSPC'||err.code==='EEXIST')throw err
         console.warn('Skipped unreadable image',i+1,j+1);skipped++;continue
       }
+      if(local&&!count){
+        createOutput()
+        run("UPDATE countries SET latitude=?,longitude=? WHERE id='isles'",lat,lng)
+      }
+      if(!local)writeFileSync(root+path,data,{flag:'wx'})
+      for(const [dest,buf] of previews)writeFileSync(dest,buf,{flag:'wx'})
       if(!ready){
         run("INSERT INTO trips(id,slug,title,start_date,end_date) VALUES(?,?,?,?,?)",trip,trip,title,date,date)
         run("INSERT INTO cities(id,country_id,slug,name_en,name_zh,latitude,longitude,sort_order) VALUES(?,'isles',?,?,?,?,?,?)",key,key,en,zh,lat,lng,i)
@@ -111,7 +126,9 @@ try {
       seen.add(hash);count++
     }
   }
-  if(!count||db.prepare('PRAGMA foreign_key_check').all().length)throw Error('No valid photos or invalid catalog')
+  if(!count)throw Error('未找到有效 JPEG。请检查地点目录和文件，补充照片后可直接重试。')
+  if(db.prepare('PRAGMA foreign_key_check').all().length)throw Error('Invalid catalog')
   db.exec('COMMIT')
+  if(local)await backup(db,root+'Database/travel.db')
   console.log('Areas:',areas,'photos:',count,'previews:',count*3,'skipped:',skipped)
 } finally { db.close() }

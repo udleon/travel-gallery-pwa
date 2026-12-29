@@ -22,14 +22,23 @@ try{
   manifest({lat:100})
   assert.throws(()=>run(dir))
   manifest({})
+  const noOutput=()=>assert.deepEqual(readdirSync(dir).sort(),['Original','gallery.json'])
+  assert.throws(()=>run(dir))
+  noOutput()
+  writeFileSync(join(originals,'corrupt.jpg'),'not an image')
+  assert.throws(()=>run(dir))
+  noOutput()
+  const unavailable={...place,name:'Missing',lat:12,lng:11}
+  writeFileSync(config,JSON.stringify({country:'Isles',places:[unavailable,place]}))
   const jpeg=await sharp({create:{width:320,height:160,channels:3,background:'#546684'}}).jpeg().withMetadata({orientation:6}).toBuffer()
   for(const name of ['a.jpg','b.JPG'])writeFileSync(join(originals,name),jpeg)
-  writeFileSync(join(originals,'corrupt.jpg'),'not an image')
   assert.match(run(dir).toString(),/photos: 1 previews: 3 skipped: 2/)
   assert.throws(()=>run(dir))
   assert.deepEqual(readFileSync(join(originals,'a.jpg')),jpeg)
   const db=new DatabaseSync(join(dir,'Database','travel.db'),{readOnly:true})
   try{
+    const pin=db.prepare('select latitude,longitude from countries').get()
+    assert.deepEqual([pin.latitude,pin.longitude],[place.lat,place.lng])
     const {id,width,height}=db.prepare('select * from media').get()
     assert.deepEqual([width,height],[160,320])
     for(const folder of ['thumbnails','large','uhd']){
@@ -39,5 +48,5 @@ try{
       assert.deepEqual([meta.width,meta.height,meta.exif],[160,320,undefined])
     }
   }finally{db.close()}
-  console.log('PASS local album, orientation, deduplication, corrupt input, paths and safe retries')
+  console.log('PASS local album, orientation, deduplication, empty and corrupt input, unavailable folders, paths and safe retries')
 }finally{rmSync(dir,{force:true,recursive:true})}
