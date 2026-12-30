@@ -95,31 +95,12 @@ export function MapCanvas() {
   useEffect(() => {
     if (!map || !loaded || !camera) return
 
-    const signature = JSON.stringify(camera)
-    // Save only after a manual camera gesture. A transition must never overwrite the parent.
-    const key = 'journey:map:' + location.pathname + location.search
-    const remember = () => {
-      const c = map.getCenter()
-      try {sessionStorage.setItem(key,JSON.stringify([c.lng,c.lat,map.getZoom()]))}catch{}
-    }
-    const stop = () => { map.off('moveend', onEnd) }
-    const onEnd = (event: unknown) => {
-      if((event as {originalEvent?: unknown}).originalEvent) remember()
-    }
-    map.on('moveend',onEnd)
-    let stored: number[] = []
-    try { stored=JSON.parse(sessionStorage.getItem(key)||'[]') }catch{}
-    if(Array.isArray(stored) && stored.length===3 && stored.every(Number.isFinite) &&
-      Math.abs(stored[1])<=85 && stored[2]>=-1 && stored[2]<=17){
-      appliedCamera.current=signature
-      map.easeTo({center:[stored[0],stored[1]],zoom:stored[2],
-        padding:camera.padding ?? NO_PADDING, duration:matchMedia('(prefers-reduced-motion:reduce)').matches?0:460})
-      return stop
-    }
-    if (signature === appliedCamera.current) return stop
+    const signature = location.pathname + location.search + JSON.stringify(camera)
+    if (signature === appliedCamera.current) return
     appliedCamera.current = signature
 
     const currentZoom = map.getZoom()
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches
 
     if (camera.bounds && camera.bounds.length > 1) {
       const lngs = camera.bounds.map(([lng]) => lng)
@@ -144,13 +125,13 @@ export function MapCanvas() {
             bottom: targetPadding.bottom - (currentPadding.bottom ?? 0),
             left: targetPadding.left - (currentPadding.left ?? 0),
           },
-          duration: currentZoom >= CITY_DETAIL_ZOOM && camera.inset === 'panel'
+          duration: reduced ? 0 : currentZoom >= CITY_DETAIL_ZOOM && camera.inset === 'panel'
             ? CITY_FLIGHT_DURATION
             : REGIONAL_FLIGHT_DURATION,
           maxZoom: camera.maxZoom ?? 11,
         },
       )
-      return stop
+      return
     }
 
     if (camera.center) {
@@ -167,17 +148,16 @@ export function MapCanvas() {
 
       // Opening an album at the current POI only makes room for the panel.
       if (sameLocation) {
-        map.easeTo({ ...options, duration: PANEL_SHIFT_DURATION })
+        map.easeTo({ ...options, duration: reduced ? 0 : PANEL_SHIFT_DURATION })
       } else {
         const withinCity = currentZoom >= CITY_DETAIL_ZOOM && targetZoom >= CITY_DETAIL_ZOOM
         map.flyTo({
           ...options,
-          duration: withinCity ? CITY_FLIGHT_DURATION : REGIONAL_FLIGHT_DURATION,
+          duration: reduced ? 0 : withinCity ? CITY_FLIGHT_DURATION : REGIONAL_FLIGHT_DURATION,
           curve: 1.35,
         })
       }
     }
-    return stop
   }, [map, loaded, camera])
 
   return (

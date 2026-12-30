@@ -1,6 +1,6 @@
 {
   "name": "travel-gallery",
-  "version": "1.6.2",
+  "version": "1.8.0",
   "private": true,
   "scripts": {
     "build": "node scripts/copy-maplibre-worker.mjs && tsx scripts/next-build.ts",

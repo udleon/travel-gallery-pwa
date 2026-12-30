@@ -105,10 +105,55 @@ body:has(.map-up) > header > p { display:none }
 .map-choices>div>button { border-top:1px solid var(--line);width:100%;font-size:15px;padding:10px 0 }
 .map-choices button:is(:hover,:focus-visible),.map-choices button span { color:#edc68d }
 
+.atlas { position:absolute; inset:0; pointer-events:none; z-index:3; overflow:hidden; font:13px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif; color:#f7f2e8 }
+.atlas-anchor,.atlas-note { position:absolute; width:0; height:0; z-index:2 }
+.atlas-pin { position:absolute; display:grid; place-items:center; inset:-22px auto auto -22px; pointer-events:auto; width:44px; height:44px; padding:0; border:none; cursor:pointer; background:none; touch-action:manipulation; color:inherit; -webkit-tap-highlight-color:transparent }
+.atlas-pin:focus-visible { outline:2px solid #ffe3ae; outline-offset:5px; border-radius:12px }
+.atlas-dot,.atlas-note { width:10px; height:10px; background:#ebc78f; border-radius:50%; box-shadow:0 0 0 4px #edbd7421,0 0 14px #dba85a66 }
+.atlas-note { z-index:0; color:#a7a7a7; font-size:11px; margin:-2px; width:4px; height:4px; background:#b8ad99; box-shadow:none }
+.atlas-pin[data-active=true] .atlas-dot { outline:2px solid #f0cc90; outline-offset:4px }
+.atlas-photo,.atlas-count { display:grid; place-items:center; border:1.5px solid #fff8e6e8; box-shadow:0 3px 12px #0009,0 0 0 1px #181a1c80; background:#313238; transition:scale .2s,border-color .2s; overflow:hidden }
+.atlas-count { height:39px; min-width:39px; padding:0 6px; border-radius:50%; background:#f3dec0; color:#352513; border:2px solid #28221c; box-shadow:0 0 0 1px #ebc78f,0 0 0 5px #ebc78f26,0 4px 16px #0009; font:600 15px/1.1 var(--font-mono-stack); font-variant-numeric:tabular-nums }
+.atlas-photo { width:44px; height:38px; border-radius:9px; background:radial-gradient(circle,#e6bf85 0 4px,#343331 5px) }
+.atlas-pin[data-kind=location] .atlas-photo { width:50px; height:42px }
+.atlas-photo img,.atlas-tip img { width:100%; height:100%; object-fit:cover; min-height:0; min-width:0; pointer-events:none }
+.atlas-photo img { grid-area:1/1; max-height:100%; width:100%; height:100% }
+.atlas-photo { grid-template: minmax(0,1fr) / minmax(0,1fr) }
+.atlas-label { position:absolute; left:calc(50% + 34px); top:50%; translate:0 -50%; max-width:164px; font-weight:500; letter-spacing:.02em; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; pointer-events:none; text-shadow:0 1px 5px #000,0 1px 12px #000,0 0 4px #000 }
+:is(.atlas-note,.atlas-pin[data-kind=country]) .atlas-label { left:calc(50% + 16px) }
+.atlas .atlas-label[data-side=west] { left:auto; right:calc(50% + 34px) }
+:is(.atlas-note,.atlas-pin[data-kind=country]) .atlas-label[data-side=west] {right:calc(50% + 16px)}
+.atlas .atlas-label:is([data-side=south],[data-side=north],[data-side=none]) { left:50%; top:calc(50% + 31px); translate:-50% 0 }
+.atlas .atlas-label[data-side=north] { top:auto; bottom:calc(50% + 31px) }
+.atlas-label[data-side=none] { opacity:0 }
+.atlas-anchor:is([data-hot=true],:focus-within) { z-index:9 }
+.atlas-anchor[data-hot=true] :is(.atlas-photo,.atlas-count,.atlas-dot),.atlas-pin:focus-visible>:first-child { scale:1.15; border-color:#ffd794; box-shadow:0 0 0 3px #e7b25b55,0 4px 16px #0009 }
+.atlas-anchor[data-hot=true] .atlas-label { opacity:1; color:#ffe1b0; background:#16181ceb; padding:4px 8px; border-radius:6px }
+.anim-drill li a[data-map-highlight=true] { box-shadow:inset 2px 0 #e5bd82; background:linear-gradient(90deg,#e4b67424,transparent); padding-inline-start:12px }
+.anim-drill li a[data-map-highlight=true] span:first-child {color:#f4d3a2}
+.atlas-legs {position:absolute;inset:0;stroke:#f6d298a1;stroke-width:1;z-index:1}
+.atlas-anchor[data-leaf=true] {z-index:5;animation:atlas-in .25s ease-out}
+.atlas[data-spread=true] .atlas-anchor[data-leaf=false]:not(:has([aria-expanded=true])){opacity:.22}
+.atlas[data-spread=true] .atlas-anchor[data-leaf=false] button:not([aria-expanded=true]){pointer-events:none}
+.atlas-tip,.atlas-place { display:flex; align-items:center; color:#fbf6ed; background:#15171af7; border:1px solid #ffffff38; box-shadow:0 8px 28px #0006; border-radius:13px; padding:6px; gap:10px; pointer-events:auto; text-align:left; font:500 14px/1.5 system-ui,sans-serif }
+.atlas-tip { position:absolute; z-index:15; translate:-50% 0; width:218px; cursor:pointer }
+.atlas-tip img {width:57px; height:42px; border-radius:7px}
+.atlas-tip span,.atlas-place strong {display:block; white-space:nowrap; overflow:hidden;text-overflow:ellipsis}
+.atlas-tip small,.atlas-place small {display:block; font-size:12px; color:#e8c492}
+.atlas-place {width:min(270px,85vw); gap:6px}
+.atlas-place a {display:block; width:74px; flex:none; overflow:hidden; border-radius:8px}
+.atlas-place img {width:100%; height:64px; object-fit:cover}
+.atlas-place div {min-width:0; padding:1px 4px}
+.atlas-place button,.atlas-place div a {width:auto;display:inline-block; font-size:12px; color:#f4d09a; cursor:pointer; padding:5px 0; margin-right:10px; vertical-align:middle}
+.atlas-place button:hover,.atlas-place div a:hover {text-decoration:underline}
+@media(hover:hover){.atlas-pin:hover>:first-child {scale:1.12}}
+@keyframes atlas-in {from {opacity:0;scale:.8} to {opacity:1;scale:1}}
+@media(prefers-reduced-motion:reduce){.atlas * {transition:none!important;animation:none!important}}
+.atlas-peek {pointer-events:none;animation:atlas-in .18s ease-out}
+@media(max-width:480px) {.atlas-place {width:min(254px,calc(100vw - 130px));font-size:13px}.atlas-place a {width:60px}.atlas-place div a,.atlas-place div button {width:auto;margin-right:5px}.atlas-place strong {max-width:100%}}
+@media(max-width:360px) {.atlas-place {width:220px}.atlas-place a {width:46px}}
+
 .anim-rise h1+p, .anim-drill h1+p{font:italic 17px/1.38 Georgia,serif;letter-spacing:.015em}
-button.mk[data-destination] .mk__dot{background:#d6b680;border-color:#eed4a9;box-shadow:0 0 0 4px #dcac5421,0 0 12px #c8a15c55}
-button.mk[data-active=true] .mk__dot{background:#ffedcc;box-shadow:0 0 0 6px #d7af6352,0 0 19px #e1ba77aa}
-button.mk[data-destination] .mk__label{font-family:-apple-system,"PingFang SC",sans-serif;letter-spacing:.045em}
 
 /* Give a portrait tablet a full-width photo and keep the route above it. */
 @media (min-width:768px) and (max-width:1180px) and (orientation:portrait){

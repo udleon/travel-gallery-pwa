@@ -43,7 +43,7 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
     <html lang="zh-CN" className="h-full">
       <body className="min-h-full">
         <JourneyWorker />
-        <Script src="/journey/album-60f8c9516e7d.js" strategy="afterInteractive" />
+        <Script src="/journey/album-2774fd8c5388.js" strategy="afterInteractive" />
         <MapProvider>
           <div className="fixed inset-0 z-0">
             <MapCanvas />

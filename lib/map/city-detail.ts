@@ -236,3 +236,43 @@ export const CITY_DETAIL_LAYERS: LayerSpecification[] = [
     },
   },
 ]
+
+// Reveal geographic context by scale. Keep the photo pins above every tile layer.
+CITY_DETAIL_LAYERS.push(
+  {
+    id:'atlas-settlements', type:'symbol', source:CITY_DETAIL_SOURCE_ID,
+    'source-layer':'place', minzoom:4,
+    filter:['match',['get','class'],['city','town'],true,false],
+    layout:{
+      'text-field':['coalesce',['get','name:zh'],['get','name'],['get','name:en'],''],
+      'text-font':['Noto Sans Regular'],'text-size':['interpolate',['linear'],['zoom'],4,10,10,13],
+      'text-padding':['interpolate',['linear'],['zoom'],4,62,10,23],
+      'symbol-sort-key':['to-number',['get','rank'],99],
+    },
+    paint:{
+      'text-color':'#c7c3bb','text-halo-color':'#15171b','text-halo-width':1.4,
+      'text-opacity':['interpolate',['linear'],['zoom'],4,0,5.5,.72,10,.7,13,0],
+    },
+  },
+  {
+    id:'atlas-footprints',type:'line',source:CITY_DETAIL_SOURCE_ID,
+    'source-layer':'building',minzoom:14,
+    paint:{
+      'line-color':'#a09788','line-width':['interpolate',['linear'],['zoom'],14,.4,17,.95],
+      'line-opacity':['interpolate',['linear'],['zoom'],14,0,17,.42],
+    },
+  },
+  {
+    id:'atlas-landmarks', type:'symbol',source:CITY_DETAIL_SOURCE_ID,
+    'source-layer':'poi',minzoom:14.5,
+    filter:['match',['get','class'],['museum','attraction','castle','monument','park','place_of_worship','viewpoint','art_gallery'],true,false],
+    layout:{
+      'text-field':['coalesce',['get','name:zh'],['get','name'],['get','name:en'],''],
+      'text-size':11,'text-font':['Noto Sans Regular'],'text-padding':18,'text-max-width':8,
+    },
+    paint:{
+      'text-color':'#d3c6ad','text-halo-color':'#16171c','text-halo-width':1.3,
+      'text-opacity':['interpolate',['linear'],['zoom'],14.5,0,16,.85],
+    },
+  },
+)

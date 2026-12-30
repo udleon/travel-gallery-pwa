@@ -3,102 +3,140 @@
 import { useEffect } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useMap, type MapView } from '@/components/map/map-context'
+import type { MapMouseEvent } from 'maplibre-gl'
+import { useMap, type MapView } from './map-context'
 import { insetPadding, overviewPadding, overviewZoom } from '@/lib/map/camera'
 
-/**
- * Tells the persistent map what to show for the current route.
- *
- * A page renders `<MapScene camera={...} markers={...} />` and nothing else;
- * it never receives the map object. The props are serialised into a signature
- * so the effect fires on an actual change of place, not on every render.
- *
- * Fitting a trip's route is the one thing that cannot be decided on the server,
- * because the content layer covers a different share of the viewport on a phone
- * than on a desktop. When bounds are present the inset is therefore recomputed
- * here, where the viewport size is known.
- */
-export function MapScene({ parent, ...props }: MapView & {
-  parent?: { href: string; label: string; dismissPlace?: boolean }
-}) {
-  const { setView, map } = useMap()
-  const router = useRouter()
-  const href = parent?.href
-  const dismissPlace = parent?.dismissPlace
-  const signature = JSON.stringify(props)
+type Position = {center:[number,number]; zoom:number; start:number; padding:{top:number;bottom:number;left:number;right:number}; width:number; height:number}
+const history = new Map<string,Position>()
+let suppressUntil=0
 
-  useEffect(() => {
-    function applyScene() {
-      const view = JSON.parse(signature) as MapView
+export function MapScene({parent,...props}:MapView & {
+  parent?:{href:string;label:string;dismissPlace?:boolean}
+}){
+  const {map,setView}=useMap()
+  const router=useRouter()
+  const href=parent?.href, dismiss=parent?.dismissPlace
+  const signature=JSON.stringify(props)
 
-      const { innerWidth: width, innerHeight: height } = window
-
-      if (view.camera.overview) {
-        view.camera = {
-          ...view.camera,
-          zoom: overviewZoom(width, height),
-          padding: overviewPadding(width, height),
-        }
-      } else if (view.camera.inset) {
-        view.camera = {
-          ...view.camera,
-          padding: insetPadding(view.camera.inset, width, height),
-        }
+  useEffect(()=>{
+    const key=location.pathname+location.search
+    const apply=()=>{
+      const view=JSON.parse(signature) as MapView
+      const camera=view.camera
+      if(camera.overview){
+        camera.zoom=overviewZoom(innerWidth,innerHeight)
+        camera.padding=overviewPadding(innerWidth,innerHeight)
+      }else if(camera.inset)camera.padding=insetPadding(camera.inset,innerWidth,innerHeight)
+      const previous=history.get(key)
+      if(previous){
+        camera.center=previous.center;camera.zoom=previous.zoom
+        if(innerWidth===previous.width&&innerHeight===previous.height)camera.padding=previous.padding
+        delete camera.bounds
       }
-
       setView(view)
     }
-    applyScene()
-    let timer = 0
-    function resize() {
-      window.clearTimeout(timer)
-      timer = window.setTimeout(applyScene, 160)
-    }
-    window.addEventListener('resize', resize)
-    return () => {
-      window.clearTimeout(timer)
-      window.removeEventListener('resize', resize)
-    }
-  }, [signature, setView])
+    apply()
+    let timer=0
+    const resize=()=>{clearTimeout(timer);timer=window.setTimeout(apply,160)}
+    window.addEventListener('resize',resize)
+    return ()=>{clearTimeout(timer);window.removeEventListener('resize',resize)}
+  },[signature,setView])
 
-  // Follow the hierarchy even when this page was opened from a direct link.
-  useEffect(() => {
-    if (!href) return
-    const up = () => router.push(href, { scroll: false })
-    function escape(event: KeyboardEvent) {
-      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented ||
-        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-        event.isComposing || document.fullscreenElement || document.querySelector('dialog[open]')) return
-      if (event.target instanceof Element &&
-        event.target.closest('input,textarea,select,[contenteditable],[role="dialog"]')) return
-      event.preventDefault()
-      up()
+  useEffect(()=>{
+    const key=location.pathname+location.search
+    const trip=key.startsWith('/trip/')
+    const dest=href||(trip?'/':undefined)
+    const enabled=!!dest||key==='/'
+    let leaving=false
+    const go=(path:string)=>{
+      if(leaving||!path.startsWith('/')||path.startsWith('//'))return
+      leaving=true
+      suppressUntil=performance.now()+700
+      router.push(path,{scroll:false})
     }
-    function blankMap(event: { originalEvent: Event }) {
-      if (event.originalEvent.target === map?.getCanvas() && !event.originalEvent.defaultPrevented) up()
+    const blocked=()=>!!(document.fullscreenElement||document.querySelector('dialog[open],:modal'))
+    const escape=(e:KeyboardEvent)=>{
+      if(!href||e.key!=='Escape'||e.repeat||e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||
+        e.shiftKey||e.isComposing||blocked())return
+      if(e.target instanceof Element&&e.target.closest('input,textarea,select,[contenteditable],[role="dialog"]'))return
+      e.preventDefault();go(href)
     }
-    window.addEventListener('keydown', escape)
-    if (dismissPlace) map?.on('click', blankMap)
-    return () => {
-      window.removeEventListener('keydown', escape)
-      if (dismissPlace) map?.off('click', blankMap)
+    window.addEventListener('keydown',escape)
+    if(!map||!enabled)return ()=>window.removeEventListener('keydown',escape)
+    const blank=(e:MapMouseEvent)=>{
+      if(e.originalEvent.target!==map.getCanvas()||!dest||blocked()||performance.now()<suppressUntil)return
+      e.preventDefault();go(dest)
     }
-  }, [href, dismissPlace, map, router])
+    const start=history.get(key)?.start
+    let homeZoom=start, before=map.getZoom(), manual=false, pinch=false, moved=false
+    const manualEvent=(e:unknown)=>{
+      const type=(e as {originalEvent?:Event}).originalEvent?.type
+      return type==='wheel'||type?.startsWith('touch')
+    }
+    // Some MapLibre releases omit originalEvent for animated wheel zoom.
+    // Capture the initial scale before the first animation frame.
+    let wheelStart:number|undefined, wheelAt=-Infinity
+    const wheel=(e:WheelEvent)=>{
+      if(!e.deltaY||blocked())return
+      if(performance.now()-wheelAt>550||wheelStart===undefined)wheelStart=map.getZoom()
+      wheelAt=performance.now()
+    }
+    const canvas=map.getCanvasContainer()
+    canvas.addEventListener('wheel',wheel,{capture:true,passive:true})
+    const begin=()=>{
+      const scroll=wheelStart!==undefined&&performance.now()-wheelAt<550
+      before=scroll?wheelStart!:map.getZoom();manual=scroll;pinch=false
+    }
+    const change=(event:unknown)=>{
+      if(!manualEvent(event))return
+      manual=true
+      if((event as {originalEvent?:Event}).originalEvent?.type.startsWith('touch'))pinch=true
+    }
+    const drag=()=>{moved=true}
+    const done=(event:unknown)=>{
+      const zoom=map.getZoom(),cluster=(event as {albumCluster?:boolean}).albumCluster
+      const user=manual||moved||cluster||!!(event as {originalEvent?:Event}).originalEvent
+      const gesture=manual||manualEvent(event)
+      manual=false;moved=false;wheelStart=undefined
+      if(leaving||key!==location.pathname+location.search)return
+      if(!user){if(homeZoom===undefined)homeZoom=zoom;return}
+      const origin=homeZoom??before
+      if(gesture&&!blocked()&&performance.now()>suppressUntil){
+        // Keep the last useful view when a zoom gesture crosses a route boundary.
+        if(dest&&zoom<before-.04&&zoom<=origin-1.05){go(dest);return}
+        if(pinch&&zoom>before+.85&&!dismiss&&!trip){
+          const c=map.project(map.getCenter())
+          const pins=Array.from(document.querySelectorAll<HTMLElement>('.atlas-pin[data-href]'))
+            .filter(pin=>{const r=pin.getBoundingClientRect();return Math.hypot(r.left+r.width/2-c.x,r.top+r.height/2-c.y)<58})
+          if(pins.length===1&&pins[0].dataset.href){go(pins[0].dataset.href);return}
+        }
+      }
+      const center=map.getCenter()
+      const {top=0,bottom=0,left=0,right=0}=map.getPadding()
+      history.set(key,{center:[center.lng,center.lat],zoom,start:origin,
+        padding:{top,bottom,left,right},width:innerWidth,height:innerHeight})
+      homeZoom=origin
+    }
+    map.on('zoomstart',begin);map.on('zoom',change);map.on('dragstart',drag);map.on('moveend',done)
+    if(dest)map.on('dblclick',blank)
+    if(dismiss)map.on('click',blank)
+    return ()=>{
+      window.removeEventListener('keydown',escape)
+      canvas.removeEventListener('wheel',wheel,true)
+      map.off('zoomstart',begin);map.off('zoom',change);map.off('dragstart',drag);map.off('moveend',done)
+      if(dest)map.off('dblclick',blank)
+      if(dismiss)map.off('click',blank)
+    }
+  },[map,router,href,dismiss,signature])
 
-  if (!parent) return null
+  if(!parent)return null
   return (
-    <Link
-      className="map-up"
-      href={parent.href}
-      scroll={false}
-      prefetch={false}
-      aria-keyshortcuts="Escape"
-      aria-label={`返回${parent.label}`}
-      title={`返回${parent.label} (Esc)`}
-    >
+    <Link className="map-up" href={parent.href} scroll={false} prefetch={false}
+      aria-keyshortcuts="Escape" aria-label={'返回'+parent.label} title={'返回'+parent.label+' (Esc)'}>
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
         <path d="M20 12H4m7-7-7 7 7 7" stroke="currentColor" strokeWidth="1.7"
-          strokeLinecap="round" strokeLinejoin="round" />
+          strokeLinecap="round" strokeLinejoin="round"/>
       </svg>
       <span>返回{parent.label}</span>
     </Link>

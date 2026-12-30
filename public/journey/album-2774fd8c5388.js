@@ -162,7 +162,7 @@
         .then(r=>{if(!r.ok)throw Error('index');return r.json()})
         .then(rows=>{
           if(!Array.isArray(rows)||!rows.length)throw Error('empty');
-          const trips=new Map(),points=new Map(),areas=new Map();
+          const trips=new Map(),areas=new Map();
           for(const r of rows){
             const thumb='/media/'+r.id+'/thumb';
             if(!imgPath.test(thumb))throw Error('id');
@@ -181,13 +181,6 @@
             p.frames.push(f);c.frames.push(f);
             const wide=r.width>=r.height*1.2 && r.width<r.height*2.25;
             if(!p.cover || (!p.wide && wide)){p.cover=f;p.wide=wide}
-            for(const [href,name] of [[country,r.country],[region,c.zh],[url,p.zh]]){
-              if(!points.has(href))points.set(href,{name,thumb,years:new Set(),ids:new Set()});
-              const m=points.get(href);
-              if(wide&&!m.wide){m.thumb=thumb;m.wide=true}
-              m.ids.add(r.id);
-              if(r.takenAt)m.years.add(r.takenAt.slice(0,4));
-            }
           }
           // Keep the destination menu in route order, independent of the photo order.
           for(const c of areas.values()){
@@ -195,7 +188,7 @@
             c.frames.sort(byTime);
             for(const p of c.places)p.frames.sort(byTime)
           }
-          return cached={trips,points,rows}
+          return cached={trips,rows}
         }).finally(()=>{clearTimeout(timer);fetching=null})
     }
     return fetching;
@@ -231,42 +224,6 @@
     index.places=index.cities.flatMap(c=>c.places);
     index.owners=owners;
     index.positions=new Map(sequence.map((f,i)=>[f,i]))
-  }
-  function markerPreviews(){
-    const card=el('aside'),image=new Image(),text=el('div'),title=el('strong'),meta=el('div');
-    card.setAttribute('aria-hidden','true');
-    card.style.cssText='position:fixed;z-index:48;display:flex;align-items:center;gap:12px;background:#141619f2;color:#fff;border:1px solid #ffffff30;padding:7px 16px 7px 7px;max-width:min(284px,94vw);border-radius:14px;box-shadow:0 8px 32px #0006;pointer-events:none;visibility:hidden';
-    image.style.cssText='width:82px;height:62px;object-fit:cover;border-radius:9px';
-    image.alt='';image.onerror=()=>{image.hidden=true};
-    title.style.cssText='font:500 15px/1.4 system-ui;overflow-wrap:anywhere';
-    meta.style.cssText='font:12px/1.5 system-ui;color:#e8c99e;margin-top:4px';
-    text.append(title,meta);card.append(image,text);document.body.append(card);
-    let anchor,timer;
-    function hide(){clearTimeout(timer);anchor=null;card.style.visibility='hidden'}
-    function reveal(e){
-      const a=e.target.closest?.('button.mk[data-destination]');
-      if(!a || a===anchor || e.pointerType==='touch' || a.dataset.active==='true' && a.dataset.kind==='location')return;
-      hide();anchor=a;
-      timer=setTimeout(async()=>{
-        try{
-          const m=(await directory()).points.get(a.dataset.destination);
-          if(!m||a!==anchor||!a.isConnected||a.dataset.offscreen==='true'||sc.open)return;
-          const years=[...m.years].sort();
-          title.textContent=m.name;meta.textContent=(years.length?[years[0],...(years.length>1?[years.at(-1)]:[])].join('–')+' · ':'')+m.ids.size+' 张';
-          image.hidden=false;image.src=m.thumb;
-          const b=a.getBoundingClientRect(),w=card.offsetWidth,h=card.offsetHeight;
-          card.style.left=Math.max(8,Math.min(innerWidth-w-8,b.left+(b.width-w)/2))+'px';
-          card.style.top=(b.top>=h+20?b.top-h-10:b.bottom+10)+'px';
-          card.style.visibility='visible'
-        }catch{hide()}
-      },e.type==='focusin'?50:185)
-    }
-    for(const type of ['pointerover','focusin'])document.addEventListener(type,reveal);
-    for(const type of ['pointerout','focusout'])document.addEventListener(type,e=>{
-      if(anchor?.contains(e.target)&&!anchor.contains(e.relatedTarget))hide();
-    });
-    for(const type of ['pointerdown','wheel','resize','popstate','keydown','blur'])window.addEventListener(type,hide,{passive:true,capture:true});
-    new MutationObserver(()=>{if(anchor && !anchor.isConnected)hide()}).observe(document.body,{childList:true,subtree:true})
   }
   const host=el('journey-scene');
   host.lang='zh-CN';
@@ -1784,6 +1741,7 @@ article{position:relative;min-width:0}
         const s=await requestState(change);
         if(id!==revision)return;
         prefs=s;starred=new Set(s.stars);ready=true;failure='';
+        document.dispatchEvent(new Event('journey:map-ready'));
         if(change?.type==='cover'&&pick===change.trip&&mode==='cover'&&dialog.open)select('cover')
       }catch{
         if(id!==revision)return;
@@ -2126,21 +2084,64 @@ article{position:relative;min-width:0}
       else tabs.get(mode).focus({preventScroll:true})
     }
     let previousPlayback;
-    function view(rows,i){
+    // Reuse the viewer's in-memory feed. Hand the map only counts and thumbnails.
+    const pointURL=r=>'/country/'+r.nation+'/'+r.region+'?place='+encodeURIComponent(r.site);
+    const priority=r=>prefs.covers[r.trip]===r.id?3:starred.has(r.id)?2:r.width>r.height?1:0;
+    document.addEventListener('journey:map-request',async event=>{
+      if(typeof event.detail!=='function')return;
+      try{
+        const {rows}=await directory(), groups=new Map(), result=Object.create(null);
+        const route=location.pathname, trip=route.startsWith('/trip/')?route.slice(6):'';
+        for(const r of rows){
+          if(trip && r.trip!==trip)continue;
+          const country='/country/'+r.nation;
+          for(const key of [country,country+'/'+r.region,pointURL(r)]){
+            if(!groups.has(key))groups.set(key,new Map());
+            const items=groups.get(key);
+            if(!items.has(r.id)||priority(items.get(r.id))<priority(r))items.set(r.id,r)
+          }
+        }
+        for(const [key,items] of groups){
+          let best,first='',last='';
+          for(const row of items.values()){
+            if(!best||priority(row)>priority(best))best=row;
+            const year=date(row).slice(0,4);
+            if(year&&(!first||year<first))first=year;
+            if(year>last)last=year;
+          }
+          const years=first?(first===last?first:first+'–'+last)+' · ':'';
+          result[key]={count:items.size,thumb:thumb(best.id),years}
+        }
+        event.detail(result)
+      }catch{event.detail({})}
+    });
+    let mapReturn=null;
+    document.addEventListener('journey:map-show',event=>{
+      const key=location.pathname+location.search;
+      if(sc.open||dialog.open||!cached||key!==event.detail)return;
+      const rows=[...new Map(cached.rows.filter(r=>pointURL(r)===key).map(r=>[r.id,r])).values()];
+      if(!rows.length)return;
+      event.preventDefault();
+      mapReturn=document.activeElement||document.body;
+      const start=rows.reduce((best,r,i)=>priority(r)>priority(rows[best])?i:best,0);
+      view(rows,start,rows[0].place||rows[0].city)
+    });
+    document.dispatchEvent(new Event('journey:map-ready'));
+    function view(rows,i,place){
       offset=main.scrollTop;returnTo=rows[i].id;
       if(mode==='star')displayID=returnTo;
       previousPlayback=paused;paused=true;playback();
-      const title=mode==='star'?'摄影精选':field.value?'搜索结果':'时间轴';
+      const title=place||(mode==='star'?'摄影精选':field.value?'搜索结果':'时间轴');
       const p={zh:title,en:'',frames:[]};
       p.frames=rows.map(r=>({thumb:thumb(r.id),src:'/media/'+r.id+'/large',info:r,title:r.title||r.place||r.city,place:p}));
       p.cover=p.frames[i];
       const c={zh:title,places:[p],frames:p.frames};
-      dialog.close();
+      if(!place)dialog.close();
       if(!host.isConnected){host.classList.add('library-only');document.body.append(host)}
       request?.abort();clearFocus();trim();
       album={collection:true,home:true,local:true,path:'collection',title,cities:[c]};city=frame=null;
-      sc.classList.remove('quiet','subtle');label('.back span','返回'+title);
-      $('.back').setAttribute('aria-label','返回'+title);
+      sc.classList.remove('quiet','subtle');label('.back span',place?'返回地图':'返回'+title);
+      $('.back').setAttribute('aria-label',place?'返回地图':'返回'+title);
       $('.back svg').outerHTML=icon('prev');
       sc.showModal();grouped();display(c,i)
     }
@@ -2151,6 +2152,7 @@ article{position:relative;min-width:0}
       $('.back svg').outerHTML=icon('map');
       label('.back span',host.classList.contains('inline')?'返回相册':'返回地图');
       if(host.classList.contains('library-only')){host.classList.remove('library-only');host.remove()}
+      if(mapReturn){mapReturn.focus?.({preventScroll:true});mapReturn=null;return}
       dialog.showModal();render();main.scrollTop=offset;
       main.querySelector('article[data-id="'+returnTo+'"] button, .print')?.focus({preventScroll:true})
     }
@@ -2212,6 +2214,6 @@ article{position:relative;min-width:0}
     @media(max-width:360px){body:has(journey-library) > header > a > span:first-child{font-size:13px;letter-spacing:.18em}}
   `);
   document.head.append(masthead);
-  markerPreviews();playback();attach();
+  playback();attach();
   new MutationObserver(attach).observe(document.body,{childList:true,subtree:true});
 })();

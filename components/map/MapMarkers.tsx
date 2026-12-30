@@ -1,306 +1,244 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useState, useRef, type CSSProperties } from 'react'
+import { createPortal } from 'react-dom'
 import { useRouter } from 'next/navigation'
-import type { Marker as MapLibreMarker } from 'maplibre-gl'
-import { useMap } from '@/components/map/map-context'
+import { useMap } from './map-context'
+import { cluster, nearFace, fan, clamp, mapPhotos, type Group, type Box, type Pin, type Point, type AlbumIndex } from '@/lib/map/pins'
 
-type Entry = {
-  marker: MapLibreMarker
-  element: HTMLElement
-  lng: number
-  lat: number
-  interactive: boolean
-  href?: string
-  label: string
-}
+const xy = ({x,y}:Point):CSSProperties => ({left:x,top:y})
+const hit = (a:Box,b:Box) => a.left<b.right && a.right>b.left && a.top<b.bottom && a.bottom>b.top
+const square = (p:Point,r:number) => ({left:p.x-r,top:p.y-r,right:p.x+r,bottom:p.y+r})
 
-/** `margin` keeps labels from merely touching, which reads as a collision too. */
-function overlaps(a: DOMRect, b: DOMRect, margin = 0): boolean {
-  return (
-    a.left - margin < b.right &&
-    a.right + margin > b.left &&
-    a.top - margin < b.bottom &&
-    a.bottom + margin > b.top
-  )
-}
-
-const LABEL_MARGIN = 7
-
-// A label or a neighbouring button's padded touch target can sit on top of
-// another dot. Rank by the displayed centres, including after a zoom or pan.
-function pickDots(entries: Iterable<Entry>, x: number, y: number) {
-  const hits: { href: string; label: string; distance: number }[] = []
-  for (const { href, label, element } of entries) {
-    if (!href || element.dataset.offscreen === 'true') continue
-    const box = element.getBoundingClientRect()
-    if (!box.width || !box.height) continue
-    const distance = Math.hypot(x - box.left - box.width / 2, y - box.top - box.height / 2)
-    if (distance <= 16) hits.push({ href, label, distance })
+function viewport(): Box {
+  const b={left:0,right:innerWidth,top:innerHeight<500?54:78,bottom:innerHeight}
+  const panel=document.querySelector('.anim-drill,.trip-veil')?.getBoundingClientRect()
+  if(panel) {
+    if(panel.width>innerWidth*.9)b.bottom=panel.top
+    else b.left=panel.right+4
   }
-  hits.sort((a,b) => a.distance - b.distance)
-  return hits.filter(hit => hit.distance <= hits[0].distance + 9)
+  return b
 }
 
-/**
- * Beyond this many degrees from the point the globe is facing, a marker is on
- * the far side of the planet. MapLibre still projects it — onto the near face —
- * so without this it would appear to sit somewhere it does not.
- */
-const FAR_SIDE_DEGREES = 88
-
-/** Above this zoom MapLibre has flattened the globe into a Mercator map. */
-const GLOBE_MAX_ZOOM = 5
-
-function centralAngle(
-  lng1: number,
-  lat1: number,
-  lng2: number,
-  lat2: number,
-): number {
-  const d = Math.PI / 180
-  const cosine =
-    Math.sin(lat1 * d) * Math.sin(lat2 * d) +
-    Math.cos(lat1 * d) * Math.cos(lat2 * d) * Math.cos((lng2 - lng1) * d)
-
-  return Math.acos(Math.min(1, Math.max(-1, cosine))) / d
+function labelPosition(p:Point, name:string, radius:number, taken:Box[], view:Box) {
+  const width=Math.min(164,Array.from(name).reduce((s,c)=>s+(c.charCodeAt(0)>255?14:8),10))
+  const gap=radius+6
+  for(const [side,x,y] of [
+    ['east',p.x+gap,p.y-11],['west',p.x-gap-width,p.y-11],
+    ['south',p.x-width/2,p.y+gap],['north',p.x-width/2,p.y-gap-22],
+  ] as const){
+    const box={left:x,top:y,right:x+width,bottom:y+22}
+    if(x<view.left || box.right>view.right || y<view.top || box.bottom>view.bottom || taken.some(other=>hit(box,other)))continue
+    taken.push(box)
+    return side
+  }
+  return 'none'
 }
 
-function labelPrefix(kind: string): string {
-  if (kind === 'city') return 'City'
-  if (kind === 'location') return 'Visited'
-  if (kind === 'landmark') return 'Landmark'
-  return 'Country'
+function Thumb({src}:{src?:string}){
+  if(!src)return <span className="atlas-fallback" />
+  return <img key={src} alt="" src={src} draggable={false} decoding="async"
+    onError={e=>{e.currentTarget.hidden=true}} />
 }
 
-/**
- * Places, as small quiet dots.
- *
- * Markers that lead somewhere are real `<button>` elements, so they are
- * keyboard focusable and carry an accessible name; markers that are only
- * annotation — landmarks, and the places you photographed, which have no page
- * of their own yet — are spans with a `role="img"`, and are not in the tab
- * order at all.
- *
- * Shared ids keep their elements across routes. Leaving the globe removes
- * all country buttons, including their hit areas and keyboard focus targets.
- */
-export function MapMarkers() {
-  const { map, loaded, markers } = useMap()
-  const router = useRouter()
-  const entries = useRef(new Map<string, Entry>())
-  const chooser = useRef<HTMLDialogElement>(null)
-  const [choices, setChoices] = useState<ReturnType<typeof pickDots>>([])
+export function MapMarkers(){
+  const {map,loaded,markers}=useMap()
+  const router=useRouter()
+  const [groups,setGroups]=useState<Group[]>([])
+  const [notes,setNotes]=useState<Pin[]>([])
+  const [photos,setPhotos]=useState<AlbumIndex>({})
+  const [spread,setSpread]=useState('')
+  const [tip,setTip]=useState('')
+  const [hot,setHot]=useState('')
+  const [preview,setPreview]=useState('')
+  useEffect(()=>{
+    if(!hot||tip||!matchMedia('(hover:hover)').matches){setPreview('');return}
+    const t=setTimeout(()=>setPreview(hot),200)
+    return ()=>{clearTimeout(t);setPreview('')}
+  },[hot,tip])
+  const [choices,setChoices]=useState<Pin[]>([])
+  const chooser=useRef<HTMLDialogElement>(null)
+  const [bounds,setBounds]=useState<Box>({left:0,right:0,top:0,bottom:0})
 
-  useEffect(() => {
-    if (choices.length > 1) chooser.current?.showModal()
-  }, [choices])
+  useEffect(()=>{
+    let active=true
+    const refresh=()=>{void mapPhotos().then(index=>{if(active)setPhotos(index)})}
+    document.addEventListener('journey:map-ready',refresh)
+    refresh()
+    return ()=>{active=false;document.removeEventListener('journey:map-ready',refresh)}
+  },[markers])
 
-  useEffect(() => {
+  useEffect(()=>{
+    if(!map || !loaded)return
+    let frame=0
+    const paint=()=>{
+      frame=0
+      const center=map.getCenter(),globe=map.getZoom()<5
+      const pins:Pin[]=[],landmarks:Pin[]=[]
+      for(const item of markers){
+        if(globe&&!nearFace(item.lng,item.lat,center))continue
+        const {x,y}=map.project([item.lng,item.lat])
+        if(!Number.isFinite(x+y)||x<0||x>innerWidth||y<0||y>innerHeight)continue
+        const pin={x,y,item}
+        if(item.href)pins.push(pin)
+        else landmarks.push(pin)
+      }
+      const selected=pins.find(p=>p.item.kind==='location'&&p.item.active)
+      const others=selected? pins.filter(p=>Math.hypot(p.x-selected.x,p.y-selected.y)>55):pins
+      const gap=markers[0]?.kind==='country'?45:innerWidth<768?57:64
+      const result=cluster(others,gap)
+      if(selected)result.unshift({...selected,key:selected.item.id,items:[selected]})
+      setGroups(result)
+      setNotes(landmarks)
+    }
+    const move=()=>{if(!frame)frame=requestAnimationFrame(paint)}
+    const reset=()=>{setHot('');setSpread('');setTip('')}
+    const measure=()=>{setBounds(viewport());move()}
+    const resize=new ResizeObserver(measure)
+    const panel=document.querySelector('.anim-drill,.trip-veil')
+    if(panel)resize.observe(panel)
     chooser.current?.close()
-  }, [markers])
+    reset();measure()
+    map.on('movestart',reset);map.on('move',move);map.on('resize',measure);map.on('moveend',measure)
+    return ()=>{
+      resize.disconnect();cancelAnimationFrame(frame)
+      map.off('movestart',reset);map.off('move',move);map.off('resize',measure);map.off('moveend',measure)
+    }
+  },[map,loaded,markers])
 
-  /**
-   * Decides which labels are shown, and which markers exist at all.
-   *
-   * Because the labels are DOM elements, MapLibre's own label collision
-   * detection does not apply to them — at world zoom, France, Italy, and
-   * Iceland would print on top of one another. Markers are processed in the
-   * order the scene lists them, so the more important layers claim their space
-   * first and the annotations give way.
-   */
-  const resolveVisibility = useCallback(() => {
-    const taken: DOMRect[] = []
-    const edge = window.innerWidth - LABEL_MARGIN
-
-    const center = map?.getCenter()
-    const onGlobe = map ? map.getZoom() < GLOBE_MAX_ZOOM : false
-
-    const viewportWidth = window.innerWidth
-    const viewportHeight = window.innerHeight
-
-    const visible: HTMLElement[] = []
-    for (const entry of entries.current.values()) {
-      const { element } = entry
-      const box = element.getBoundingClientRect()
-
-      const farSide =
-        onGlobe &&
-        center !== undefined &&
-        centralAngle(center.lng, center.lat, entry.lng, entry.lat) > FAR_SIDE_DEGREES
-
-      /*
-       * A marker just past the edge would otherwise leave its label stranded
-       * half off-screen — flipped to the inside, but still clipped, because the
-       * dot it belongs to is the thing that is out of view. Past the edge the
-       * whole marker goes, and comes back when you pan.
-       */
-      const beyondEdge =
-        box.right < 0 ||
-        box.left > viewportWidth ||
-        box.bottom < 0 ||
-        box.top > viewportHeight
-
-      if (farSide || beyondEdge) {
-        element.dataset.offscreen = 'true'
-        continue
+  useEffect(()=>{
+    const row=(event:Event)=>event.target instanceof Element?event.target.closest<HTMLAnchorElement>('.anim-drill li a[href]'):null
+    const over=(event:Event)=>{const link=row(event);if(link)setHot(link.getAttribute('href')||'')}
+    const out=(event:Event)=>{if(row(event))setHot('')}
+    const clear=(event:Event)=>{
+      if(event.target instanceof Element&&event.target.closest('.atlas-pin,.atlas-tip,.map-choices'))return
+      setTip('');setSpread('')
+    }
+    document.addEventListener('pointerover',over);document.addEventListener('pointerout',out)
+    document.addEventListener('focusin',over);document.addEventListener('focusout',out)
+    document.addEventListener('pointerdown',clear)
+    return ()=>{
+      document.removeEventListener('pointerover',over);document.removeEventListener('pointerout',out)
+      document.removeEventListener('focusin',over);document.removeEventListener('focusout',out)
+      document.removeEventListener('pointerdown',clear)
+    }
+  },[])
+  useEffect(()=>{
+    if(!hot)return
+    const links=Array.from(document.querySelectorAll<HTMLAnchorElement>('.anim-drill li a[href]'))
+      .filter(link=>link.getAttribute('href')===hot)
+    for(const link of links){
+      link.dataset.mapHighlight='true'
+      const panel=link.closest('.anim-drill')
+      if(panel && !panel.matches(':hover,:focus-within')){
+        const r=link.getBoundingClientRect(),box=panel.getBoundingClientRect()
+        if(r.bottom>box.bottom||r.top<box.top)panel.scrollTop+=r.top-box.top-(box.height-r.height)/2
       }
-      element.dataset.offscreen = 'false'
-      visible.push(element)
-      taken.push(element.getBoundingClientRect())
     }
-
-    // Reserve every dot first. A later marker must not be covered by the
-    // label of an earlier one, even if the two names do not overlap.
-    for (const element of visible) {
-      const label = element.querySelector('.mk__label')
-      if (!(label instanceof HTMLElement)) continue
-
-      // A label to the right of a dot near the right edge would be clipped, so
-      // it flips to the other side of the dot when it would not fit.
-      element.dataset.labelSide = 'right'
-      if (label.getBoundingClientRect().right > edge) {
-        element.dataset.labelSide = 'left'
+    return ()=>{for(const link of links)delete link.dataset.mapHighlight}
+  },[hot])
+  useEffect(()=>{
+    if(!spread&&!tip)return
+    const close=(e:KeyboardEvent)=>{
+      if(e.key==='Escape'&&!document.querySelector('dialog[open]')){
+        e.preventDefault();setSpread('');setTip('')
       }
-
-      const labelRect = label.getBoundingClientRect()
-      const collides = taken.some((rect) => overlaps(rect, labelRect, LABEL_MARGIN))
-
-      element.dataset.labelHidden = String(collides)
-
-      if (!collides) taken.push(labelRect)
     }
-  }, [map])
+    window.addEventListener('keydown',close,true)
+    return ()=>window.removeEventListener('keydown',close,true)
+  },[spread,tip])
+  useEffect(()=>{if(choices.length)chooser.current?.showModal()},[choices])
 
-  useEffect(() => {
-    const store = entries.current
+  if(!map||!loaded)return null
+  const open=groups.find(g=>g.key===spread)
+  const nodes=open&&fan(open,bounds)
+  const occupied=groups.map(g=>square(g,g.items[0].item.kind==='country'?10:28))
 
-    return () => {
-      store.forEach((entry) => entry.marker.remove())
-      store.clear()
-    }
-  }, [])
+  function expand(g:Group){
+    if(!map)return
+    setTip('')
+    if(g.key===spread){setSpread('');return}
+    const extent=Math.max(...g.items.map(p=>Math.hypot(p.x-g.x,p.y-g.y)))
+    const zoom=map.getZoom(),max=map.getMaxZoom()
+    if(zoom<max-.1 && extent*2**(max-zoom)>30){
+      const padding={left:bounds.left,right:innerWidth-bounds.right,top:bounds.top,bottom:innerHeight-bounds.bottom}
+      map.easeTo({center:map.unproject([g.x,g.y]),padding,zoom:Math.min(max,zoom+clamp(Math.log2(82/extent),1.25,4)),duration:520},{albumCluster:true})
+    }else if(fan(g,bounds))setSpread(g.key)
+    else setChoices(g.items)
+  }
 
-  useEffect(() => {
-    if (!map || !loaded) return
-
-    const handleMoveEnd = () => resolveVisibility()
-    handleMoveEnd()
-
-    map.on('moveend', handleMoveEnd)
-
-    return () => {
-      map.off('moveend', handleMoveEnd)
-    }
-  }, [map, loaded, resolveVisibility])
-
-  useEffect(() => {
-    if (!map || !loaded) return
-
-    let cancelled = false
-
-    void (async () => {
-      const maplibre = await import('maplibre-gl')
-      if (cancelled) return
-
-      const store = entries.current
-      const next = new Map<string, Entry>()
-
-      for (const marker of markers) {
-        const interactive = Boolean(marker.href)
-        const existing = store.get(marker.id)
-
-        if (existing && existing.interactive === interactive && existing.element.dataset.kind === marker.kind &&
-          existing.href === marker.href && existing.label === marker.label &&
-          existing.lat === marker.lat && existing.lng === marker.lng) {
-          existing.element.dataset.kind = marker.kind
-          existing.element.dataset.active = String(marker.active ?? false)
-          existing.element.dataset.showLabel = String(marker.showLabel ?? false)
-          next.set(marker.id, existing)
-          continue
-        }
-        existing?.marker.remove()
-
-        const element = document.createElement(interactive ? 'button' : 'span')
-        element.className = 'mk'
-        element.dataset.kind = marker.kind
-        element.dataset.active = String(marker.active ?? false)
-        element.dataset.showLabel = String(marker.showLabel ?? false)
-
-        const accessibleName = `${labelPrefix(marker.kind)}: ${marker.label}`
-        element.setAttribute('aria-label', accessibleName)
-
-        const dot = document.createElement('span')
-        dot.className = 'mk__dot'
-
-        const label = document.createElement('span')
-        label.className = 'mk__label'
-        label.textContent = marker.label
-
-        element.append(dot, label)
-
-        if (interactive && marker.href) {
-          const button = element as HTMLButtonElement
-          button.type = 'button'
-          button.dataset.destination = marker.href
-          button.addEventListener('click', (event) => {
-            event.stopPropagation()
-            const hits = event.detail === 0 ? [] : pickDots(entries.current.values(), event.clientX, event.clientY)
-            if (hits.length > 1) {
-              setChoices(hits)
-              return
-            }
-            router.push(hits[0]?.href ?? (marker.href as string))
-          })
-        } else {
-          // Annotation, not a control: named for assistive tech, not focusable.
-          element.setAttribute('role', 'img')
-        }
-
-        next.set(marker.id, {
-          element,
-          lng: marker.lng,
-          lat: marker.lat,
-          interactive,
-          href: marker.href,
-          label: marker.label,
-          marker: new maplibre.Marker({ element })
-            .setLngLat([marker.lng, marker.lat])
-            .addTo(map),
-        })
-      }
-
-      store.forEach((entry, id) => {
-        if (!next.has(id)) entry.marker.remove()
-      })
-
-      entries.current = next
-      resolveVisibility()
-    })()
-
-    return () => {
-      cancelled = true
-    }
-  }, [map, loaded, markers, router, resolveVisibility])
-
-  return (
-    <dialog className="map-choices" ref={chooser} aria-label="选择地图地点"
-      onClose={() => setChoices([])}
-      onClick={event => { if (event.target === event.currentTarget) chooser.current?.close() }}>
-      <div>
-        <header>
-          <strong>选择地点</strong>
-          <button type="button" aria-label="关闭" onClick={() => chooser.current?.close()}>×</button>
-        </header>
-        {choices.map(item => (
-          <button type="button" key={item.href} onClick={() => {
-            chooser.current?.close()
-            router.push(item.href)
-          }}>
-            {item.label} <span aria-hidden="true">→</span>
-          </button>
-        ))}
-      </div>
+  function renderPin(g:Group,pos:Point,leaf=false){
+    const many=g.items.length>1
+    const focused=g.items.find(p=>p.item.href===hot)
+    const item=(focused||g.items[0]).item
+    const href=item.href!, world=item.kind==='country'
+    const photo=photos[href], active=item.kind==='location'&&item.active
+    const count=photo?.count
+    const label=item.label+(world&&count?' · '+count+' 张':'')
+    const side=many||leaf||active?'none':labelPosition(pos,label,world?10:28,occupied,bounds)
+    const showTip=tip===href&&!many
+    const name=many?g.items.length+(world?' 个国家':' 个地点')+'，展开':item.label+(count?'，'+count+' 张照片':'')
+    return <div key={g.key} className="atlas-anchor" style={xy(pos)} data-hot={!!focused||showTip} data-leaf={leaf}>
+      <button type="button" className="atlas-pin" aria-label={name} data-kind={item.kind}
+        data-active={!!active} data-group={many?g.items.length:undefined} data-href={!many?href:undefined}
+        aria-expanded={many?open===g:undefined}
+        onPointerEnter={e=>{if(e.pointerType!=='touch'&&!many)setHot(href)}}
+        onPointerLeave={e=>{if(e.pointerType!=='touch')setHot('')}}
+        onFocus={e=>{if(!many&&e.currentTarget.matches(':focus-visible'))setHot(href)}}
+        onBlur={()=>setHot('')}
+        onDoubleClick={e=>e.stopPropagation()}
+        onClick={e=>{
+          e.stopPropagation()
+          if(many){expand(g);return}
+          if(item.kind==='city'&&!showTip&&e.detail!==0&&
+            (matchMedia('(hover:none)').matches||(e.nativeEvent as PointerEvent).pointerType==='touch')){
+            setTip(href);setHot(href);return
+          }
+          setTip('');setSpread('');router.push(href,{scroll:false})
+        }}>
+        {many?<span className="atlas-count">{g.items.length}</span>:world||active?
+          <span className="atlas-dot"/>:<span className="atlas-photo"><Thumb src={photo?.thumb}/></span>}
+        {!active&&(!many||focused)&&<span className="atlas-label" data-side={side}>{label}</span>}
+      </button>
+    </div>
+  }
+  const peek=tip||preview
+  const activeIndex=open?.items.findIndex(p=>p.item.href===peek)??-1
+  const tapped=nodes&&open&&activeIndex>=0
+    ? {...nodes[activeIndex],items:[open.items[activeIndex]]}
+    : groups.find(g=>g.items.length===1&&g.items[0].item.href===peek)
+  const previewPos=tapped?{left:clamp(tapped.x,bounds.left+112,bounds.right-112),
+    top:clamp(tapped.y-86<bounds.top?tapped.y+30:tapped.y-86,bounds.top,bounds.bottom-58)}:undefined
+  return createPortal(<>
+    <div className="atlas" data-spread={!!nodes} aria-label="旅行地图" role="group">
+      {notes.filter(n=>!occupied.some(o=>hit(o,square(n,20)))).map(n=>{
+        const side=labelPosition(n,n.item.label,8,occupied,bounds)
+        return side==='none'?null:<span key={n.item.id} className="atlas-note" style={xy(n)}>
+          <span className="atlas-label" data-side={side}>{n.item.label}</span></span>
+      })}
+      {groups.map(g=>renderPin(g,g))}
+      {open&&nodes&&<>
+        <svg className="atlas-legs" width="100%" height="100%" aria-hidden="true">
+          {nodes.map((p,i)=><line key={i} x1={open.x} y1={open.y} x2={p.x} y2={p.y} />)}
+        </svg>
+        {nodes.map((p,i)=>renderPin({...p,items:[open.items[i]],key:'leaf:'+open.items[i].item.id},p,true))}
+      </>}
+      {tapped&&!tip&&photos[peek]&&<div className="atlas-tip atlas-peek" aria-hidden="true" style={previewPos}>
+        <Thumb src={photos[peek].thumb}/><span>{tapped.items[0].item.label}
+          <small>{photos[peek].years}{photos[peek].count} 张照片</small></span>
+      </div>}
+      {tapped&&tip&&<button type="button" className="atlas-tip" style={previewPos}
+        onClick={()=>router.push(tip,{scroll:false})}>
+        <Thumb src={photos[tip]?.thumb}/><span>{tapped.items[0].item.label}<small>{photos[tip]?.count?photos[tip].count+' 张 · ':''}进入地区 →</small></span>
+      </button>}
+    </div>
+    <dialog ref={chooser} aria-label="选择地图地点" className="map-choices" onClose={()=>setChoices([])}
+      onClick={e=>{if(e.target===e.currentTarget)chooser.current?.close()}}>
+      <div><header><strong>{choices.length} 个地点</strong>
+      <button type="button" aria-label="关闭" onClick={()=>chooser.current?.close()}>×</button></header>
+      {choices.map(({item})=><button type="button" key={item.id} onClick={()=>{
+        chooser.current?.close();router.push(item.href!,{scroll:false})
+      }}>{item.label}<span>→</span></button>)}</div>
     </dialog>
-  )
+  </>,map.getCanvasContainer())
 }
